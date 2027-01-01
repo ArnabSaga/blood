@@ -89,6 +89,16 @@
 //   retained `BoxKey` values from earlier builds are rejected
 //   (`blood.layout.v3` and the `state-abi.json` sidecar schema are unchanged).
 
+// - `blood pkg show NAME` is removed and merged into `blood pkg info NAME` (no
+//   alias). `blood pkg info` now works offline inside or outside a workspace,
+//   attaches catalog metadata and installed `pkg.sig` signatures for official
+//   first-party dependencies locked to this toolchain's release tag, and falls
+//   back to the first-party catalog
+//   when a package is not yet added. Its `--json` output adds
+//   `schema_version: 1`, `installed`, and optional nested `catalog`, and omits
+//   locked-only fields (`version`, `test_only`, `deps`, `caps`, `allow_ffi`,
+//   `cached`) when `installed` is `false`.
+
 Migration {
     schema_version: 1
     to: "2027.1.1"
