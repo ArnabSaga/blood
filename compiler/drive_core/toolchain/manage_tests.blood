@@ -3412,13 +3412,16 @@ test "toolchain_host_platform_for maps supported hosts including linux-arm64 and
         assert false
         return
     }
-    assert win_x64.contains("install.ps1")
+    assert win_x64.contains("official Blood installer")
+    assert !win_x64.contains("tools/install/install.ps1")
+    assert !win_x64.contains("https://")
 
     let Result.Err(win_arm64) = toolchain_host_platform_for(std.os.Os.Windows, Option.Some(std.os.CpuArch.Aarch64)) else {
         assert false
         return
     }
-    assert win_arm64.contains("install.ps1")
+    assert win_arm64.contains("official Blood installer")
+    assert !win_arm64.contains("tools/install/install.ps1")
 
     let Result.Err(mac_intel) = toolchain_host_platform_for(std.os.Os.MacOs, Option.Some(std.os.CpuArch.X86_64)) else {
         assert false
@@ -3430,7 +3433,8 @@ test "toolchain_host_platform_for maps supported hosts including linux-arm64 and
         assert false
         return
     }
-    assert win_none.contains("install.ps1")
+    assert win_none.contains("official Blood installer")
+    assert !win_none.contains("tools/install/install.ps1")
 
     let Result.Err(linux_none) = toolchain_host_platform_for(std.os.Os.Linux, Option.None) else {
         assert false
@@ -3725,6 +3729,14 @@ test "read_std_store_current_with retries transient Windows sharing errors only"
 test "tc_install_complete_for requires a valid Windows std-store beside bin/blood.exe" {
     if std.os.target() is .Wasm { return }
     provide { std.os.Libc } {
+        let prev_repo = tcm_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tcm_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tcm_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tcm_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let root = std.os.temp_dir(host_temp_dir(), "tc-win-complete")?
         defer tcm_rm_rf(root)
         let style = host_path_style()
@@ -3830,6 +3842,9 @@ test "tc_install_complete_for requires a valid Windows std-store beside bin/bloo
                 return
             }
             assert bad_msg.contains("automatic install is not yet supported on Windows")
+            assert bad_msg.contains("Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/anomalyco/blood/v0.0.50/tools/install/install.ps1'")
+            assert bad_msg.contains("-NoPathUpdate")
+            assert !bad_msg.contains("`tools/install/install.ps1")
             let inst_ok = toolchain_install_from_local(
                 ptr_slot, "0.0.50", "windows-x86_64", "$root/unused.zip", "", "",
             )
@@ -3919,6 +3934,14 @@ test "tc_install_complete_for requires a valid Windows std-store beside bin/bloo
 test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
     if std.os.target() is .Wasm { return }
     provide { std.os.Libc } {
+        let prev_repo = tcm_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tcm_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tcm_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tcm_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let root = std.os.temp_dir(host_temp_dir(), "tc-win-use")?
         defer tcm_rm_rf(root)
         let style = host_path_style()
@@ -3957,8 +3980,16 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
                 assert false
                 return
             }
-            assert msg.contains("tools/install/install.ps1 -InstallRoot")
-            assert msg.contains(missing_ver)
+            let Result.Ok(slot) = tc_win_managed_slot_for(tc_root, missing_ver) else {
+                assert false
+                return
+            }
+            assert msg.contains("Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/anomalyco/blood/v$missing_ver/tools/install/install.ps1'")
+            assert msg.contains("If v$missing_ver is published")
+            assert msg.contains("-Version '$missing_ver' -Repo 'anomalyco/blood' -InstallRoot '$slot' -NoPathUpdate")
+            assert !msg.contains("-ExpectedSha256")
+            assert !msg.contains("`tools/install/install.ps1")
+            assert !msg.contains("tools/install/install.ps1 -InstallRoot")
             assert !msg.contains("blood toolchain install")
             assert tcm_read("$pkg_dir/package.blood")? == orig
         }
@@ -3987,6 +4018,14 @@ test "toolchain_use_with rejects old pins and uninstalled Windows versions" {
 
 test "toolchain_set_default rejects invalid versions before platform refusal" {
     provide { std.os.Libc } {
+        let prev_repo = tcm_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tcm_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tcm_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tcm_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         for os in [std.os.Os.Linux, std.os.Os.Windows, std.os.Os.Wasm] {
             let .Err(msg) = toolchain_set_default_with("", "hello", os) else {
                 assert false
@@ -3995,12 +4034,143 @@ test "toolchain_set_default rejects invalid versions before platform refusal" {
             assert msg.contains("invalid toolchain version 'hello'")
             assert !msg.contains("BLOOD_TOOLCHAIN=hello")
         }
-        for os in [std.os.Os.Windows, std.os.Os.Wasm] {
-            let .Err(msg) = toolchain_set_default_with("", "9.9.9", os) else {
+        let win_root = "C:\\Users\\dev\\AppData\\Local\\Blood"
+        let .Err(win_msg) = toolchain_set_default_with(win_root, "9.9.9", std.os.Os.Windows) else {
+            assert false
+            return
+        }
+        assert win_msg.contains("BLOOD_TOOLCHAIN=9.9.9")
+        assert win_msg.contains("If v9.9.9 is published")
+        assert win_msg.contains("https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+        assert win_msg.contains("-InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9' -NoPathUpdate")
+        assert !win_msg.contains("-ExpectedSha256")
+        assert !win_msg.contains("`tools/install/install.ps1")
+        let .Err(wasm_msg) = toolchain_set_default_with(win_root, "9.9.9", std.os.Os.Wasm) else {
+            assert false
+            return
+        }
+        assert wasm_msg.contains("BLOOD_TOOLCHAIN=9.9.9")
+        assert !wasm_msg.contains("raw.githubusercontent.com")
+        assert !wasm_msg.contains("pwsh")
+        assert !wasm_msg.contains("install.ps1")
+    }
+}
+
+test "Windows installer formatting validates inputs, quoting, and canonical slot paths" {
+    assert tc_win_install_url("9.9.9", "acme/blood-fork") == Result.Ok("https://raw.githubusercontent.com/acme/blood-fork/v9.9.9/tools/install/install.ps1")
+    for bad_ver in ["", "v9.9.9", "latest", "9.9", "9.9.9-rc.1", "../9.9.9"] {
+        assert tc_win_install_url(bad_ver, "acme/blood-fork") is Result.Err { .. }
+    }
+    for bad_repo in ["", "acme", "a/b/c", "https://github.com/acme/blood", "acme/bad repo", "acme/.."] {
+        assert tc_win_install_url("9.9.9", bad_repo) is Result.Err { .. }
+    }
+    let .Ok(args_bare) = tc_win_install_ps1_args(
+        "9.9.9", "acme/blood-fork", Option<str>.None, Option<str>.None, false,
+    ) else {
+        assert false
+        return
+    }
+    assert args_bare == "-Version '9.9.9' -Repo 'acme/blood-fork'"
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let .Ok(args_full) = tc_win_install_ps1_args(
+        "9.9.9",
+        "acme/blood-fork",
+        Option<str>.Some(digest.clone()),
+        Option<str>.Some("C:\\Users\\O'Brien\\AppData\\Local\\Blood\\toolchains\\v9.9.9"),
+        true,
+    ) else {
+        assert false
+        return
+    }
+    assert args_full == "-Version '9.9.9' -Repo 'acme/blood-fork' -ExpectedSha256 '$digest' -InstallRoot 'C:\\Users\\O''Brien\\AppData\\Local\\Blood\\toolchains\\v9.9.9' -NoPathUpdate"
+    assert tc_win_install_ps1_args("9.9.9", "acme/blood-fork", Option<str>.Some("short"), Option<str>.None, false) is Result.Err { .. }
+    assert tc_win_install_ps1_args("9.9.9", "acme/blood-fork", Option<str>.None, Option<str>.None, true) is Result.Err { .. }
+    assert tc_win_ps_single_quote("C:\\Users\\O'Brien") == Result.Ok("'C:\\Users\\O''Brien'")
+    assert tc_win_ps_single_quote("C:\\bad\nroot") is Result.Err { .. }
+    assert tc_win_ps_single_quote("C:\\bad\u{2019}root") is Result.Err { .. }
+    assert tc_win_managed_slot_for("C:\\Users\\dev\\AppData\\Local\\Blood", "9.9.9") == Result.Ok("C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9")
+    assert tc_win_managed_slot_for("\\\\?\\C:\\Blood", "9.9.9") == Result.Ok("\\\\?\\C:\\Blood\\toolchains\\v9.9.9")
+    assert tc_win_managed_slot_for("", "9.9.9") is Result.Err { .. }
+    let slot = "C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9"
+    let .Ok(sequence) = tc_win_install_managed_slot_sequence("9.9.9", "acme/blood-fork", slot) else {
+        assert false
+        return
+    }
+    assert sequence.contains("Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/acme/blood-fork/v9.9.9/tools/install/install.ps1' -OutFile $$installer")
+    assert sequence.contains("# Inspect $$installer before running:")
+    assert sequence.contains("pwsh -NoProfile -File $$installer -Version '9.9.9' -Repo 'acme/blood-fork' -InstallRoot '$slot' -NoPathUpdate")
+    assert !sequence.contains("ExpectedSha256")
+    assert !sequence.contains("| iex")
+}
+
+test "Windows installer guidance resolves repository settings and safe fallbacks" {
+    provide { std.os.Libc } {
+        let prev_repo = tcm_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tcm_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tcm_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tcm_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        let root = "C:\\Users\\dev\\AppData\\Local\\Blood"
+        let default_msg = tc_win_install_guidance("9.9.9", root)
+        assert default_msg.contains("If v9.9.9 is published")
+        assert default_msg.contains("https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+        assert default_msg.contains("-InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9' -NoPathUpdate")
+        assert !default_msg.contains("ExpectedSha256")
+        assert !default_msg.contains("`tools/install/install.ps1")
+
+        host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, "org/alias-repo")
+        let alias_msg = tc_win_install_guidance("9.9.9", root)
+        assert alias_msg.contains("raw.githubusercontent.com/org/alias-repo/v9.9.9/tools/install/install.ps1")
+        assert alias_msg.contains("-Repo 'org/alias-repo'")
+        assert !alias_msg.contains("anomalyco/blood")
+
+        host_setenv(TOOLCHAIN_REPO_ENV, "acme/blood-fork")
+        let custom_msg = tc_win_install_guidance("9.9.9", root)
+        assert custom_msg.contains("raw.githubusercontent.com/acme/blood-fork/v9.9.9/tools/install/install.ps1")
+        assert custom_msg.contains("-Repo 'acme/blood-fork'")
+        assert !custom_msg.contains("org/alias-repo")
+
+        host_setenv(TOOLCHAIN_REPO_ENV, "https://bad.example/a/b")
+        let bad_repo_msg = tc_win_install_guidance("9.9.9", root)
+        assert bad_repo_msg.contains("Set BLOOD_TOOLCHAIN_REPO or BLOOD_RELEASE_REPO")
+        assert !bad_repo_msg.contains("https://")
+        assert !bad_repo_msg.contains("bad.example")
+        assert !bad_repo_msg.contains("-NoPathUpdate")
+
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        let bad_root_msg = tc_win_install_guidance("9.9.9", "")
+        assert bad_root_msg.contains("Set LOCALAPPDATA")
+        assert !bad_root_msg.contains("raw.githubusercontent.com")
+        assert !bad_root_msg.contains("-NoPathUpdate")
+
+        let .Err(win_platform) = toolchain_install_platform_for(
+            std.os.Os.Windows, Option.Some(std.os.CpuArch.X86_64), "9.9.9", root,
+        ) else {
+            assert false
+            return
+        }
+        assert win_platform.contains("automatic install is not yet supported on Windows")
+        assert win_platform.contains("raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+        assert win_platform.contains("-InstallRoot 'C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9' -NoPathUpdate")
+        assert !win_platform.contains("`tools/install/install.ps1")
+        if std.os.target() is .Windows {
+            let .Err(host_platform) = toolchain_install_host_platform("9.9.9", root) else {
                 assert false
                 return
             }
-            assert msg.contains("BLOOD_TOOLCHAIN=9.9.9")
+            assert host_platform == win_platform
         }
+        let .Err(mac_platform) = toolchain_install_platform_for(
+            std.os.Os.MacOs, Option.Some(std.os.CpuArch.X86_64), "9.9.9", root,
+        ) else {
+            assert false
+            return
+        }
+        assert mac_platform.contains("no prebuilt")
+        assert !mac_platform.contains("raw.githubusercontent.com")
     }
 }

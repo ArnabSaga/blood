@@ -69,8 +69,8 @@ pub fn toolchain_release_repo() -> Result<str, str> needs { std.os.Libc } {
 /// Release-archive platform suffix for the physical host (`macos-arm64`, `linux-x86_64`, or
 /// `linux-arm64`).
 /// Ignores `BLOOD_NATIVE_TARGET` cross-compilation overrides. Windows archives carry binary
-/// `.blood-proof-mtimes` metadata restored by `tools/install/install.ps1`, so Windows returns an explicit
-/// error pointing there rather than extracting without proof timestamps.
+/// `.blood-proof-mtimes` metadata restored by the official Blood installer, so Windows returns an
+/// explicit error with installer guidance rather than extracting without proof timestamps.
 pub fn toolchain_host_platform() -> Result<str, str> {
     let os = std.os.target()
     let cpu = if os is .Windows { Option.Some(windows_host_cpu()) } else { std.os.host_arch_raw() }
@@ -82,15 +82,158 @@ priv fn toolchain_host_platform_for(os: std.os.Os, cpu: Option<std.os.CpuArch>) 
         (.MacOs, .Some(.Aarch64)) => Result.Ok("macos-arm64")
         (.Linux, .Some(.X86_64)) => Result.Ok("linux-x86_64")
         (.Linux, .Some(.Aarch64)) => Result.Ok("linux-arm64")
-        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; use tools/install/install.ps1 with -InstallRoot to preserve .blood-proof-mtimes")
+        (.Windows, _) => Result.Err("automatic install is not yet supported on Windows; use the official Blood installer to preserve .blood-proof-mtimes")
         _ => Result.Err("no prebuilt Blood toolchain archive for this host platform")
     }
 }
 
-/// Manual PowerShell command that installs `ver` into the Windows toolchain slot.
-priv fn tc_win_install_command(ver: str) -> str {
-    let slot = "$$env:LOCALAPPDATA\\Blood\\toolchains\\v$ver"
-    "tools/install/install.ps1 -InstallRoot \"$slot\" -Version $ver -NoPathUpdate"
+/// Quote one PowerShell single-quoted literal, rejecting control bytes and UTF-8 curly single
+/// quotes (U+2018..U+201B) that PowerShell also parses as quote delimiters.
+priv fn tc_win_ps_single_quote(s: str) -> Result<str, str> {
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 0x20 || b == 0x7f || is_ps_curly_single_quote(bytes, i) {
+            return Result.Err("install path contains unsafe characters for PowerShell command")
+        }
+    }
+    Result.Ok(ps_single_quote(s))
+}
+
+/// Version-pinned raw GitHub installer URL for a validated release repository and version.
+priv fn tc_win_install_url(version: str, repo: str) -> Result<str, str> {
+    if !pkg_toolchain_version_ok(version) {
+        return Result.Err("invalid release version '$version'")
+    }
+    tc_check_repo_slug(repo)?
+    Result.Ok("https://raw.githubusercontent.com/$repo/v$version/tools/install/install.ps1")
+}
+
+/// Deterministic `install.ps1` arguments for validated version, repository, optional digest,
+/// explicit install root, and managed-slot PATH policy.
+priv fn tc_win_install_ps1_args(
+    version: str,
+    repo: str,
+    sha256: Option<str>,
+    install_root: Option<str>,
+    no_path_update: bool,
+) -> Result<str, str> {
+    if !pkg_toolchain_version_ok(version) {
+        return Result.Err("invalid release version '$version'")
+    }
+    tc_check_repo_slug(repo)?
+    if sha256 is .Some(digest) && !tc_is_hex64(digest) {
+        return Result.Err("release $version has an invalid SHA-256 digest")
+    }
+    if no_path_update && install_root is .None {
+        return Result.Err("install root is required for -NoPathUpdate")
+    }
+    let args = "-Version '$version' -Repo '$repo'"
+    if sha256 is .Some(digest) {
+        args.push(" -ExpectedSha256 '$digest'")
+    }
+    if install_root is .Some(root) {
+        let quoted_root = tc_win_ps_single_quote(root)?
+        args.push(" -InstallRoot $quoted_root")
+        if no_path_update {
+            args.push(" -NoPathUpdate")
+        }
+    }
+    Result.Ok(args)
+}
+
+/// Canonical PowerShell download, inspect, run, and cleanup lines for validated inputs.
+priv fn tc_win_install_sequence_lines(version: str, url: str, args: str) -> str {
+    "  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue"
+}
+
+/// Display path for the managed Windows toolchain slot under `tc_root`.
+priv fn tc_win_managed_slot_for(tc_root: str, version: str) -> Result<str, str> {
+    let clean = tc_normalize_root_path_for(PathStyle.Windows, tc_root)?
+    let slot = tc_version_dir_for(PathStyle.Windows, clean, version)
+    let wp = std.path.parse_win_prefix(slot)
+    if std.path.win_kind_seps_literal(wp.kind) {
+        Result.Ok(slot)
+    } else {
+        Result.Ok(slot.replace("/", "\\"))
+    }
+}
+
+/// Canonical managed-slot installer sequence: no digest, explicit slot, never PATH-updating.
+priv fn tc_win_install_managed_slot_sequence(
+    version: str,
+    repo: str,
+    slot: str,
+) -> Result<str, str> {
+    let url = tc_win_install_url(version, repo)?
+    let args = tc_win_install_ps1_args(
+        version,
+        repo,
+        Option<str>.None,
+        Option<str>.Some(slot.clone()),
+        true,
+    )?
+    Result.Ok(tc_win_install_sequence_lines(version, url, args))
+}
+
+/// Conditional Windows guidance for installing a requested version into its managed slot.
+/// Resolves repository and slot context without network access; invalid configuration yields a
+/// safe corrective message instead of a URL or command.
+priv fn tc_win_install_guidance(version: str, tc_root: str) -> str needs { std.os.Libc } {
+    if !pkg_toolchain_version_ok(version) {
+        return "The Windows install command could not be formatted; no changes were made."
+    }
+    let repo = match toolchain_release_repo() {
+        Result.Ok(repo) => repo,
+        Result.Err(_) => return "Set $TOOLCHAIN_REPO_ENV or $TOOLCHAIN_RELEASE_REPO_ALIAS_ENV to a valid owner/repo to get the Windows install command for a published v$version release.",
+    }
+    let slot = match tc_win_managed_slot_for(tc_root, version) {
+        Result.Ok(slot) => slot,
+        Result.Err(_) => return "Set LOCALAPPDATA to a valid directory to get the Windows install command for a published v$version release.",
+    }
+    let sequence = match tc_win_install_managed_slot_sequence(version, repo, slot) {
+        Result.Ok(sequence) => sequence,
+        Result.Err(_) => return "The Windows install command could not be formatted; no changes were made.",
+    }
+    "If v$version is published, install it into the managed toolchain slot with PowerShell 7 (pwsh):\n$sequence"
+}
+
+/// Shared Windows automatic-install refusal with canonical managed-slot guidance.
+priv fn tc_win_automatic_install_error(version: str, tc_root: str) -> str needs { std.os.Libc } {
+    "automatic install is not yet supported on Windows; use the official Blood installer with -InstallRoot to preserve .blood-proof-mtimes\n${tc_win_install_guidance(version, tc_root)}"
+}
+
+/// Context-aware platform check for Windows installation refusals.
+priv fn toolchain_install_platform_for(
+    os: std.os.Os,
+    cpu: Option<std.os.CpuArch>,
+    ver: str,
+    tc_root: str,
+) -> Result<str, str> needs { std.os.Libc } {
+    match toolchain_host_platform_for(os, cpu) {
+        Result.Ok(platform) => Result.Ok(platform),
+        Result.Err(message) => {
+            if os is .Windows {
+                Result.Err(tc_win_automatic_install_error(ver, tc_root))
+            } else {
+                Result.Err(message)
+            }
+        }
+    }
+}
+
+/// Host platform check enriched with Windows managed-slot guidance when available.
+priv fn toolchain_install_host_platform(ver: str, tc_root: str) -> Result<str, str> needs { std.os.Libc } {
+    match toolchain_host_platform() {
+        Result.Ok(platform) => Result.Ok(platform),
+        Result.Err(message) => {
+            if std.os.target() is .Windows {
+                Result.Err(tc_win_automatic_install_error(ver, tc_root))
+            } else {
+                Result.Err(message)
+            }
+        }
+    }
 }
 
 /// Release asset filename for version `ver` (`X.Y.Z`) and `platform`.
@@ -1883,7 +2026,7 @@ pub fn toolchain_install_from_local(
         return Result.Ok(bin_path)
     }
     if platform.starts_with("windows-") {
-        return Result.Err("automatic install is not yet supported on Windows; use tools/install/install.ps1 with -InstallRoot to preserve .blood-proof-mtimes")
+        return Result.Err(tc_win_automatic_install_error(ver, clean))
     }
     let archive_name = toolchain_archive_name(ver, platform)
     let expected = toolchain_parse_sha256sums(sums_text, archive_name)?
@@ -2123,7 +2266,7 @@ priv fn toolchain_install_inner(
     if env_switch_on(env_text(TOOLCHAIN_OFFLINE_ENV)) {
         return Result.Err("cannot install toolchain $ver while offline (BLOOD_OFFLINE=1)")
     }
-    let platform = toolchain_host_platform()?
+    let platform = toolchain_install_host_platform(ver, clean)?
     if !quiet && pre_notice != "" {
         let _ = try std.os.eprint(pre_notice)
     }
@@ -2293,9 +2436,13 @@ priv fn toolchain_set_default_with(
     if !pkg_toolchain_version_ok(ver) {
         return .Err("invalid toolchain version '$ver': expected X.Y.Z (no leading 'v')")
     }
-    if os is .Windows | .Wasm {
-        let hint = "use $TOOLCHAIN_ENV=$ver or tools/install/install.ps1"
-        return .Err("blood toolchain default is not yet supported on this platform; $hint")
+    if os is .Windows {
+        let hint = "use $TOOLCHAIN_ENV=$ver"
+        let guidance = tc_win_install_guidance(ver, tc_root)
+        return .Err("blood toolchain default is not yet supported on this platform; $hint\n$guidance")
+    }
+    if os is .Wasm {
+        return .Err("blood toolchain default is not yet supported on this platform; use $TOOLCHAIN_ENV=$ver")
     }
     if tc_root == "" {
         return .Err("cannot determine toolchain directory (HOME/LOCALAPPDATA is unset or invalid)")
@@ -2655,9 +2802,9 @@ priv fn toolchain_check_pin_with(
             }
         }
         if !tc_install_complete_for(os, style, tc_root, version) {
-            let cmd = tc_win_install_command(version)
+            let guidance = tc_win_install_guidance(version, tc_root)
             fail ToolchainPinError {
-                message: "toolchain $version is not installed; install it with `$cmd`",
+                message: "toolchain $version is not installed; set $TOOLCHAIN_ENV=local to use the running compiler\n$guidance",
             }
         }
     }
