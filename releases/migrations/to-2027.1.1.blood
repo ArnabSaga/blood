@@ -25,6 +25,12 @@
 //   needed; kept out of `.Note` to avoid noisy rewrite output): `lua.compile`,
 //   `lua.eval`, and `lua.eval_with_host` now default `limits` to `Limits {}`
 //   instead of the removed `Limits.standard()`.
+// - Compatible signature changes (no caller edits needed, kept out of `.Note` to
+//   avoid noisy rewrite output): forward callback `fails E` (using canonical
+//   `(...) -> ...` callable syntax) on `std.Vec.for_each`, `std.Vec.fold`,
+//   `std.Vec.filter`, `std.Vec.find_index`, `std.Vec.any`, `std.Vec.all`,
+//   `std.Vec.find`, `std.Vec.count`, `std.slice.for_each`, and
+//   `std.Option.unwrap_or_else`.
 
 Migration {
     schema_version: 1
