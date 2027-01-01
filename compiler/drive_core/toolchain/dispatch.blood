@@ -359,13 +359,14 @@ priv fn toolchain_missing_message_for(
     version: str,
     policy: ToolchainInstallPolicy,
     source: ToolchainPinSource,
+    tc_root: str,
     current_version: str = blood.BLOOD_VERSION,
-) -> str {
+) -> str needs { std.os.Libc } {
     let upgrade = toolchain_upgrade_hint_for(os, version, source, current_version)
     if os is .Windows {
-        let cmd = tc_win_install_command(version)
-        let head = "toolchain $version is not installed; install it with `$cmd`"
-        return "$head (or set $TOOLCHAIN_ENV=local)$upgrade"
+        let guidance = tc_win_install_guidance(version, tc_root)
+        let head = "toolchain $version is not installed (or set $TOOLCHAIN_ENV=local)$upgrade"
+        return "$head\n$guidance"
     }
     let override_hint = match policy {
         .Prompt => "$TOOLCHAIN_AUTO_ENV=1 or $TOOLCHAIN_ENV=local"
@@ -380,9 +381,10 @@ priv fn toolchain_missing_message(
     version: str,
     policy: ToolchainInstallPolicy,
     source: ToolchainPinSource,
+    tc_root: str,
     current_version: str = blood.BLOOD_VERSION,
-) -> str {
-    toolchain_missing_message_for(std.os.target(), version, policy, source, current_version)
+) -> str needs { std.os.Libc } {
+    toolchain_missing_message_for(std.os.target(), version, policy, source, tc_root, current_version)
 }
 
 /// Run-in-place notice for `blood lsp` when a manifest-pinned toolchain is not installed on `os`.
@@ -390,11 +392,12 @@ priv fn toolchain_lsp_missing_notice_for(
     os: std.os.Os,
     version: str,
     current_version: str,
-) -> str {
+    tc_root: str,
+) -> str needs { std.os.Libc } {
     let head = "toolchain $version is not installed; running $current_version instead"
     if os is .Windows {
-        let cmd = tc_win_install_command(version)
-        return "$head (install it with `$cmd`)"
+        let guidance = tc_win_install_guidance(version, tc_root)
+        return "$head\n$guidance"
     }
     "$head (run `blood toolchain install $version` to install it)"
 }
@@ -504,17 +507,17 @@ priv fn toolchain_plan_dispatch(
         if toolchain_manifest_fallback(
             source,
             request,
-            toolchain_lsp_missing_notice_for(std.os.target(), target, current_version),
+            toolchain_lsp_missing_notice_for(std.os.target(), target, current_version, tc_root),
         ) is .Some(plan) {
             return plan
         }
         if !(request is .Other) {
-            return .Fail { message: toolchain_missing_message(target, .Deny, source, current_version) }
+            return .Fail { message: toolchain_missing_message(target, .Deny, source, tc_root, current_version) }
         }
         return match install {
             .Auto => .Install { version: target, source, unset_std_store: unset_std }
             .Prompt => .PromptInstall { version: target, source, unset_std_store: unset_std }
-            .Deny => .Fail { message: toolchain_missing_message(target, .Deny, source, current_version) }
+            .Deny => .Fail { message: toolchain_missing_message(target, .Deny, source, tc_root, current_version) }
         }
     }
     let bin = toolchain_bin_path(tc_root, target)
@@ -663,9 +666,9 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
         }
         .PromptInstall { version, source, unset_std_store } => {
             if !(install is .Interactive) {
-                return toolchain_fail(toolchain_missing_message(version, .Prompt, source))
+                return toolchain_fail(toolchain_missing_message(version, .Prompt, source, tc_root))
             }
-            if toolchain_host_platform() is .Err(message) {
+            if toolchain_install_host_platform(version, tc_root) is .Err(message) {
                 return toolchain_fail(message)
             }
             let repo = match toolchain_release_repo() {
@@ -675,7 +678,7 @@ pub fn toolchain_maybe_dispatch(args: Vec<str>, install: ToolchainInstallMode = 
             let prompt_text = toolchain_install_prompt(version, source, blood.BLOOD_VERSION)
             let accepted = provide { std.sys.SystemStdio } { toolchain_confirm_install(prompt_text) }
             if !accepted {
-                return toolchain_fail(toolchain_missing_message(version, .Deny, source))
+                return toolchain_fail(toolchain_missing_message(version, .Deny, source, tc_root))
             }
             toolchain_install_and_exec(tc_root, version, repo, args, unset_std_store, "")
         }

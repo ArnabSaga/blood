@@ -198,19 +198,6 @@ pub fn update_parse_manifest(
     .Ok(UpdateReleaseInfo { version, rollout, sha256: std.text.lower(sha_raw), notes_url })
 }
 
-/// Quote one PowerShell single-quoted literal, rejecting control bytes and UTF-8 curly single
-/// quotes (U+2018..U+201B) that PowerShell also parses as quote delimiters.
-priv fn update_ps_single_quote(s: str) -> Result<str, str> {
-    let bytes: [u8] = s
-    for i in 0..bytes.len() {
-        let b = bytes[i]
-        if b < 0x20 || b == 0x7f || is_ps_curly_single_quote(bytes, i) {
-            return Result.Err("install path contains unsafe characters for PowerShell command")
-        }
-    }
-    Result.Ok(ps_single_quote(s))
-}
-
 /// Normalize a Windows path to backslashes and trim trailing separators while preserving roots.
 priv fn update_trim_win_seps(raw: str) -> str {
     trim_trailing_win_seps(raw.replace("/", "\\"))
@@ -343,13 +330,13 @@ priv fn update_win_install_ps1_args_for_root(
     install_root: Option<(str, bool)>,
     path_update: UpdateWinPathUpdate,
 ) -> Result<(str, Option<str>), str> {
-    let sha_flag = if sha256 is .Some(digest) { " -ExpectedSha256 '$digest'" } else { "" }
-    let flags = ""
+    let root_opt: Option<str> = .None
+    let no_path_update = false
     let activation: Option<str> = .None
     if install_root is .Some((root, is_dispatcher)) {
-        let q_root = update_ps_single_quote(root)?
+        root_opt = .Some(root.clone())
         if is_dispatcher {
-            flags = " -InstallRoot $q_root -NoPathUpdate"
+            no_path_update = true
             let l1 = "Then activate it in PowerShell 7 with:\n"
             let l2 = "  $$env:BLOOD_TOOLCHAIN = '$version'\n"
             let l3 = if tc_pin_too_old(version) {
@@ -359,12 +346,11 @@ priv fn update_win_install_ps1_args_for_root(
             }
             activation = .Some("$l1$l2$l3")
         } else if path_update is .Skip {
-            flags = " -InstallRoot $q_root -NoPathUpdate"
-        } else {
-            flags = " -InstallRoot $q_root"
+            no_path_update = true
         }
     }
-    .Ok(("-Version '$version' -Repo '$repo'$sha_flag$flags", activation))
+    let args = tc_win_install_ps1_args(version, repo, sha256, root_opt, no_path_update)?
+    .Ok((args, activation))
 }
 
 /// PowerShell 7 arguments pinned to the selected release, repo, optional digest, and install root.
@@ -376,18 +362,12 @@ priv fn update_win_install_ps1_args(
     self_exe: str,
     tc_root: str,
 ) -> Result<(str, Option<str>), str> needs { std.os.Libc } {
-    if !pkg_toolchain_version_ok(version) {
-        return .Err("invalid release version '$version'")
-    }
-    tc_check_repo_slug(repo)?
-    if sha256 is .Some(digest) && !tc_is_hex64(digest) {
-        return .Err("release $version has an invalid SHA-256 digest")
-    }
+    let _ = tc_win_install_ps1_args(version, repo, sha256, Option<str>.None, false)?
     let install_root = update_win_install_root(self_exe, tc_root, version)
     let path_update: UpdateWinPathUpdate = if std.os.target() is .Windows {
         match install_root {
             .Some((root, false)) => {
-                let _ = update_ps_single_quote(root)?
+                let _ = tc_win_ps_single_quote(root)?
                 update_win_manifest_path_update(root)
             }
             .Some | .None => .Default
@@ -409,9 +389,10 @@ priv fn update_win_install_instructions(
     let (args, activation_opt) = update_win_install_ps1_args(
         version, repo, .Some(sha256.clone()), self_exe, tc_root,
     )?
-    let url = "https://raw.githubusercontent.com/$repo/v$version/tools/install/install.ps1"
+    let url = tc_win_install_url(version, repo)?
+    let sequence = tc_win_install_sequence_lines(version, url, args)
     let activation = activation_opt ?? ""
-    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-$version-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri '$url' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer $args\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n$activation")
+    Result.Ok("Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n$sequence\n$activation")
 }
 
 /// Whether normalized exe lives inside <norm_root><sep>toolchains<sep>v<ver><sep>.

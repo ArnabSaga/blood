@@ -1791,3 +1791,30 @@ test "update Windows install guidance preserves -NoPathUpdate from install manif
         }
     }
 }
+
+test "update Windows instructions preserve exact layout and optional digest omission" {
+    provide { std.os.Libc } {
+        let sha = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+        let .Ok(out) = update_win_install_instructions(
+            "0.1.2", "acme/blood-fork", sha, "C:\\bin\\blood.exe", "",
+        ) else {
+            assert false
+            return
+        }
+        let expected = "Run in PowerShell 7 (pwsh) to download, inspect, and install on Windows:\n  $$installer = Join-Path ([System.IO.Path]::GetTempPath()) \"blood-install-0.1.2-$$([guid]::NewGuid().ToString('N')).ps1\"\n  Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/acme/blood-fork/v0.1.2/tools/install/install.ps1' -OutFile $$installer\n  # Inspect $$installer before running:\n  pwsh -NoProfile -File $$installer -Version '0.1.2' -Repo 'acme/blood-fork' -ExpectedSha256 '$sha'\n  Remove-Item -LiteralPath $$installer -ErrorAction SilentlyContinue\n"
+        assert out == expected
+        let .Ok((args_no_sha, activation_no_sha)) = update_win_install_ps1_args_for_root(
+            "0.1.2",
+            "acme/blood-fork",
+            Option<str>.None,
+            Option<(str, bool)>.Some(("C:\\work\\root", true)),
+            .Default,
+        ) else {
+            assert false
+            return
+        }
+        assert args_no_sha == "-Version '0.1.2' -Repo 'acme/blood-fork' -InstallRoot 'C:\\work\\root' -NoPathUpdate"
+        assert !args_no_sha.contains("ExpectedSha256")
+        assert activation_no_sha is .Some
+    }
+}

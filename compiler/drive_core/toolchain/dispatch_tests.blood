@@ -37,6 +37,17 @@ priv fn tc_test_make_complete(tc_root: str, ver: str) needs { std.os.Libc } fail
     tc_test_write("$store_dir/sysroot.k2", "k2\n")?
 }
 
+priv fn tc_test_env_var(name: str) -> Option<str> needs { std.os.Libc } {
+    provide { std.sys.SystemEnv } { std.sys.Env.var(name) }
+}
+
+priv fn tc_test_restore_env(name: str, prev: Option<str>) needs { std.os.Libc } {
+    match prev {
+        Option.Some(v) => host_setenv(name, v)
+        Option.None => host_unsetenv(name)
+    }
+}
+
 /// Normalize a non-verbatim temp root to the host's directory separator for path assertions.
 priv fn toolchain_test_host_root(raw: str) -> str {
     if std.os.target() is .Windows && !raw.starts_with("\\\\?\\") {
@@ -49,8 +60,11 @@ priv fn toolchain_test_host_root(raw: str) -> str {
 /// Assert `message` tells the user to install `ver` with the host's supported command.
 priv fn toolchain_assert_missing_hint(message: str, ver: str) {
     if std.os.target() is .Windows {
-        assert message.contains("tools/install/install.ps1 -InstallRoot")
-        assert message.contains(ver)
+        assert message.contains("https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.ps1")
+        assert message.contains("If v$ver is published")
+        assert message.contains("-NoPathUpdate")
+        assert !message.contains("`tools/install/install.ps1")
+        assert !message.contains("tools/install/install.ps1 -InstallRoot")
         assert !message.contains("blood toolchain install")
     } else {
         assert message.contains("blood toolchain install $ver")
@@ -199,6 +213,14 @@ test "toolchain_is_self_verb and std-store unset policy" {
 
 test "toolchain_plan_dispatch handles skip guards, climbing, precedence, miss, and hit" {
     provide { std.os.Libc } {
+        let prev_repo = tc_test_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tc_test_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tc_test_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tc_test_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let root = toolchain_test_host_root(std.os.temp_dir(host_temp_dir(), "tc-dispatch")?)
         defer tc_test_rm_rf(root)
         let flavor = std.path.host_flavor()
@@ -710,6 +732,14 @@ test "toolchain_plan_dispatch runs rewrite --to in place for manifest pins at or
 
 test "toolchain_plan_dispatch skips auto-install for --version, -V, and version while execing complete local installs" {
     provide { std.os.Libc } {
+        let prev_repo = tc_test_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tc_test_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tc_test_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tc_test_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-version")?
         defer tc_test_rm_rf(root)
         let tc_root = "$root/blood-home"
@@ -896,6 +926,14 @@ test "toolchain_confirm_install defaults to no, writes stderr only, and stops at
 
 test "toolchain_plan_dispatch runs lsp in place with a notice instead of prompting or installing" {
     provide { std.os.Libc } {
+        let prev_repo = tc_test_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tc_test_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tc_test_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tc_test_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
         let root = std.os.temp_dir(host_temp_dir(), "tc-dispatch-lsp")?
         defer tc_test_rm_rf(root)
         let tc_root = "$root/blood-home"
@@ -979,41 +1017,122 @@ test "toolchain_plan_dispatch runs lsp in place with a notice instead of prompti
     }
 }
 
-test "toolchain missing hints name install.ps1 on Windows and toolchain install on POSIX" {
-    let policies: Vec<ToolchainInstallPolicy> = [.Deny, .Prompt, .Auto]
-    for policy in policies {
-        let win_msg = toolchain_missing_message_for(.Windows, "9.9.9", policy, .Env)
-        assert win_msg.contains("tools/install/install.ps1 -InstallRoot")
-        assert win_msg.contains("v9.9.9")
-        assert win_msg.contains("BLOOD_TOOLCHAIN=local")
-        assert !win_msg.contains("blood toolchain install")
-        assert !win_msg.contains("BLOOD_TOOLCHAIN_AUTO=1")
+test "toolchain missing hints name remote installer on Windows and toolchain install on POSIX" {
+    provide { std.os.Libc } {
+        let prev_repo = tc_test_env_var(TOOLCHAIN_REPO_ENV)
+        let prev_alias = tc_test_env_var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        defer {
+            tc_test_restore_env(TOOLCHAIN_REPO_ENV, prev_repo)
+            tc_test_restore_env(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, prev_alias)
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        let policies: Vec<ToolchainInstallPolicy> = [.Deny, .Prompt, .Auto]
+        let win_root = "C:\\Users\\dev\\AppData\\Local\\Blood"
+        let win_slot = "C:\\Users\\dev\\AppData\\Local\\Blood\\toolchains\\v9.9.9"
+        for policy in policies {
+            let win_msg = toolchain_missing_message_for(.Windows, "9.9.9", policy, .Env, win_root)
+            assert win_msg.contains("https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+            assert win_msg.contains("If v9.9.9 is published")
+            assert win_msg.contains("-Version '9.9.9' -Repo 'anomalyco/blood' -InstallRoot '$win_slot' -NoPathUpdate")
+            assert !win_msg.contains("-ExpectedSha256")
+            assert !win_msg.contains("`tools/install/install.ps1")
+            assert !win_msg.contains("tools/install/install.ps1 -InstallRoot")
+            assert win_msg.contains("BLOOD_TOOLCHAIN=local")
+            assert !win_msg.contains("blood toolchain install")
+            assert !win_msg.contains("BLOOD_TOOLCHAIN_AUTO=1")
+        }
+        let manifest_src = ToolchainPinSource.Manifest { path: "package.blood" }
+        let posix_prompt = toolchain_missing_message_for(.Linux, "9.9.9", .Prompt, manifest_src, "", "0.0.26")
+        assert posix_prompt.contains("blood toolchain install 9.9.9")
+        assert posix_prompt.contains("BLOOD_TOOLCHAIN_AUTO=1")
+        assert posix_prompt.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
+        assert !posix_prompt.contains("blood rewrite --to")
+        assert !posix_prompt.contains("raw.githubusercontent.com")
+        let posix_older = toolchain_missing_message_for(.Linux, "0.0.25", .Deny, manifest_src, "", "0.0.26")
+        assert posix_older.contains("BLOOD_TOOLCHAIN=local blood rewrite --to 0.0.26 --from 0.0.25")
+        assert posix_older.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
+        // Dev-channel prerelease running versions and BLOOD_TOOLCHAIN env overrides omit `--to`/`--from`.
+        let posix_dev = toolchain_missing_message_for(.Linux, "0.0.26", .Deny, manifest_src, "", "0.0.27-dev.20261227.1")
+        assert !posix_dev.contains("blood rewrite --to")
+        assert posix_dev.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
+        let posix_env = toolchain_missing_message_for(.Linux, "0.0.25", .Deny, .Env, "", "0.0.26")
+        assert !posix_env.contains("blood rewrite --to") && !posix_env.contains("--from 0.0.25")
+        assert posix_env.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
+        let win_guide = "& { $$prev = $$env:BLOOD_TOOLCHAIN; try { $$env:BLOOD_TOOLCHAIN = 'local'; blood guide upgrading } finally { if ($$null -eq $$prev) { Remove-Item Env:BLOOD_TOOLCHAIN -ErrorAction SilentlyContinue } else { $$env:BLOOD_TOOLCHAIN = $$prev } } }"
+        let win_older = toolchain_missing_message_for(.Windows, "0.0.25", .Deny, manifest_src, win_root, "0.0.26")
+        assert win_older.contains(win_guide) && win_older.contains("to upgrade this checkout") && !win_older.contains("blood rewrite")
+        assert win_older.contains("If v0.0.25 is published")
+        let win_newer = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, manifest_src, win_root, "0.0.26")
+        assert win_newer.contains(win_guide) && !win_newer.contains("to upgrade this checkout")
+        let win_lsp = toolchain_lsp_missing_notice_for(.Windows, "9.9.9", "0.0.22", win_root)
+        assert win_lsp.contains("If v9.9.9 is published")
+        assert win_lsp.contains("https://raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+        assert win_lsp.contains("-InstallRoot '$win_slot' -NoPathUpdate")
+        assert !win_lsp.contains("-ExpectedSha256")
+        assert !win_lsp.contains("`tools/install/install.ps1")
+        assert win_lsp.contains("0.0.22")
+        assert !win_lsp.contains("blood toolchain install")
+        let posix_lsp = toolchain_lsp_missing_notice_for(.Linux, "9.9.9", "0.0.22", "")
+        assert posix_lsp.contains("blood toolchain install 9.9.9")
+        assert !posix_lsp.contains("raw.githubusercontent.com")
+        let wasm_msg = toolchain_missing_message_for(.Wasm, "9.9.9", .Deny, .Env, win_root)
+        assert wasm_msg.contains("blood toolchain install 9.9.9")
+        assert !wasm_msg.contains("raw.githubusercontent.com")
+        assert !wasm_msg.contains("pwsh")
     }
-    let manifest_src = ToolchainPinSource.Manifest { path: "package.blood" }
-    let posix_prompt = toolchain_missing_message_for(.Linux, "9.9.9", .Prompt, manifest_src, "0.0.26")
-    assert posix_prompt.contains("blood toolchain install 9.9.9")
-    assert posix_prompt.contains("BLOOD_TOOLCHAIN_AUTO=1")
-    assert posix_prompt.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
-    assert !posix_prompt.contains("blood rewrite --to")
-    let posix_older = toolchain_missing_message_for(.Linux, "0.0.25", .Deny, manifest_src, "0.0.26")
-    assert posix_older.contains("BLOOD_TOOLCHAIN=local blood rewrite --to 0.0.26 --from 0.0.25")
-    assert posix_older.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
-    // Dev-channel prerelease running versions and BLOOD_TOOLCHAIN env overrides omit `--to`/`--from`.
-    let posix_dev = toolchain_missing_message_for(.Linux, "0.0.26", .Deny, manifest_src, "0.0.27-dev.20261227.1")
-    assert !posix_dev.contains("blood rewrite --to")
-    assert posix_dev.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
-    let posix_env = toolchain_missing_message_for(.Linux, "0.0.25", .Deny, .Env, "0.0.26")
-    assert !posix_env.contains("blood rewrite --to") && !posix_env.contains("--from 0.0.25")
-    assert posix_env.contains("BLOOD_TOOLCHAIN=local blood guide upgrading")
-    let win_guide = "& { $$prev = $$env:BLOOD_TOOLCHAIN; try { $$env:BLOOD_TOOLCHAIN = 'local'; blood guide upgrading } finally { if ($$null -eq $$prev) { Remove-Item Env:BLOOD_TOOLCHAIN -ErrorAction SilentlyContinue } else { $$env:BLOOD_TOOLCHAIN = $$prev } } }"
-    let win_older = toolchain_missing_message_for(.Windows, "0.0.25", .Deny, manifest_src, "0.0.26")
-    assert win_older.contains(win_guide) && win_older.contains("to upgrade this checkout") && !win_older.contains("blood rewrite")
-    let win_newer = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, manifest_src, "0.0.26")
-    assert win_newer.contains(win_guide) && !win_newer.contains("to upgrade this checkout")
-    let win_lsp = toolchain_lsp_missing_notice_for(.Windows, "9.9.9", "0.0.22")
-    assert win_lsp.contains("tools/install/install.ps1 -InstallRoot")
-    assert win_lsp.contains("0.0.22")
-    assert !win_lsp.contains("blood toolchain install")
-    let posix_lsp = toolchain_lsp_missing_notice_for(.Linux, "9.9.9", "0.0.22")
-    assert posix_lsp.contains("blood toolchain install 9.9.9")
+}
+
+test "Windows missing guidance honors repository settings without unsafe fallback" {
+    provide { std.os.Libc } {
+        let prev_repo = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_REPO_ENV) }
+        let prev_alias = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV) }
+        let prev_offline = provide { std.sys.SystemEnv } { std.sys.Env.var(TOOLCHAIN_OFFLINE_ENV) }
+        defer {
+            match prev_repo {
+                Option.Some(v) => host_setenv(TOOLCHAIN_REPO_ENV, v)
+                Option.None => host_unsetenv(TOOLCHAIN_REPO_ENV)
+            }
+            match prev_alias {
+                Option.Some(v) => host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, v)
+                Option.None => host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+            }
+            match prev_offline {
+                Option.Some(v) => host_setenv(TOOLCHAIN_OFFLINE_ENV, v)
+                Option.None => host_unsetenv(TOOLCHAIN_OFFLINE_ENV)
+            }
+        }
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        let root = "C:\\Users\\dev\\AppData\\Local\\Blood"
+        let default_msg = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, .Env, root)
+        assert default_msg.contains("raw.githubusercontent.com/anomalyco/blood/v9.9.9/")
+
+        host_setenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV, "org/alias-repo")
+        let alias_msg = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, .Env, root)
+        assert alias_msg.contains("raw.githubusercontent.com/org/alias-repo/v9.9.9/tools/install/install.ps1")
+        assert alias_msg.contains("-Repo 'org/alias-repo'")
+        assert !alias_msg.contains("anomalyco/blood")
+
+        host_setenv(TOOLCHAIN_REPO_ENV, "acme/blood-fork")
+        let custom_msg = toolchain_lsp_missing_notice_for(.Windows, "9.9.9", "0.0.22", root)
+        assert custom_msg.contains("raw.githubusercontent.com/acme/blood-fork/v9.9.9/tools/install/install.ps1")
+        assert custom_msg.contains("-Repo 'acme/blood-fork'")
+        assert !custom_msg.contains("org/alias-repo")
+
+        host_setenv(TOOLCHAIN_REPO_ENV, "https://bad.example/a/b")
+        let bad_msg = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, .Env, root)
+        assert bad_msg.contains("toolchain 9.9.9 is not installed")
+        assert bad_msg.contains("Set BLOOD_TOOLCHAIN_REPO or BLOOD_RELEASE_REPO")
+        assert !bad_msg.contains("raw.githubusercontent.com")
+        assert !bad_msg.contains("bad.example")
+        assert !bad_msg.contains("-NoPathUpdate")
+
+        host_unsetenv(TOOLCHAIN_REPO_ENV)
+        host_unsetenv(TOOLCHAIN_RELEASE_REPO_ALIAS_ENV)
+        host_setenv(TOOLCHAIN_OFFLINE_ENV, "1")
+        let offline_msg = toolchain_missing_message_for(.Windows, "9.9.9", .Deny, .Env, root)
+        assert offline_msg.contains("raw.githubusercontent.com/anomalyco/blood/v9.9.9/tools/install/install.ps1")
+        assert offline_msg.contains("-NoPathUpdate")
+    }
 }
